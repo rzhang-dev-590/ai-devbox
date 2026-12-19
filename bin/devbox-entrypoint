@@ -1,0 +1,76 @@
+#!/bin/bash
+# PID 1 (under tini). Prepares users, keys, the firewall for the ai user and the tools, then runs sshd.
+set -euo pipefail
+# shellcheck source=/dev/null
+. /usr/local/lib/devbox/lib.sh
+
+PUID="${PUID:-1000}" PGID="${PGID:-1000}"
+AI_UID="${AI_UID:-2000}" AI_GID="${AI_GID:-2000}"
+for v in PUID PGID AI_UID AI_GID; do [[ "${!v}" =~ ^[0-9]{1,6}$ ]] || dbx_die "$v must be a number"; done
+[ "$PUID" != "$AI_UID" ] || dbx_die "PUID and AI_UID must differ: the ai user is deliberately a different account"
+
+ensure_user() { # name uid gid
+  local name="$1" uid="$2" gid="$3"
+  getent group "$name" >/dev/null || groupadd -g "$gid" "$name" || dbx_die "gid $gid is taken; choose another"
+  getent passwd "$name" >/dev/null || useradd -u "$uid" -g "$name" -d "/home/$name" -M -s /bin/bash "$name" || dbx_die "uid $uid is taken; choose another"
+  mkdir -p "/home/$name"
+  [ "$(stat -c %u "/home/$name")" = "$uid" ] || chown "$uid:$gid" "/home/$name"
+  chmod 750 "/home/$name"
+  if [ ! -e "/home/$name/.bashrc" ]; then
+    cp -n /etc/skel/.bashrc /etc/skel/.profile "/home/$name/" 2>/dev/null || true
+    chown "$uid:$gid" "/home/$name/.bashrc" "/home/$name/.profile" 2>/dev/null || true
+  fi
+}
+ensure_user dev "$PUID" "$PGID"
+ensure_user ai "$AI_UID" "$AI_GID"
+# the ai user works in ~/work; files sent from a chat land in ~/work/inbox (point the mnemo plugin's DEV_SSH_ROOT at ~/work)
+install -d -o "$AI_UID" -g "$AI_GID" -m 750 /home/ai/work /home/ai/work/inbox
+
+if [ "${DEV_SUDO:-1}" = 1 ]; then
+  printf 'dev ALL=(ALL) NOPASSWD:ALL\n' >/etc/sudoers.d/10-dev
+else
+  rm -f /etc/sudoers.d/10-dev
+fi
+chmod 440 /etc/sudoers.d/* 2>/dev/null || true
+
+if [ -n "${TZ:-}" ] && [ -e "/usr/share/zoneinfo/$TZ" ]; then
+  ln -sf "/usr/share/zoneinfo/$TZ" /etc/localtime
+  echo "$TZ" >/etc/timezone
+fi
+
+# ssh host keys live in a host directory so clients do not see a changed host after a rebuild
+mkdir -p /etc/ssh/hostkeys /run/sshd
+for t in ed25519 rsa; do
+  [ -e "/etc/ssh/hostkeys/ssh_host_${t}_key" ] || ssh-keygen -q -t "$t" -N '' -f "/etc/ssh/hostkeys/ssh_host_${t}_key"
+done
+# authorized keys are copied to root-owned files, so sshd's strict checks pass whatever owns the host files
+n_dev="$(dbx_install_keys dev /etc/ssh/authorized /keys/dev.pub "${DEV_SSH_PUBLIC_KEY:-}")"
+n_ai="$(dbx_install_keys ai /etc/ssh/authorized /keys/ai.pub "${AI_SSH_PUBLIC_KEY:-}")"
+dbx_log "ssh keys: dev=$n_dev ai=$n_ai (put public keys in data/keys/dev.pub and data/keys/ai.pub)"
+[ "$n_ai" -gt 0 ] || dbx_log "WARNING: the ai user has no key, so nothing can log in as ai"
+
+if [ "${AI_BLOCK_PRIVATE:-1}" = 1 ]; then
+  dbx_fw_apply "$AI_UID" || dbx_die "could not set the firewall for the ai user (needs cap NET_ADMIN). Add it, or set AI_BLOCK_PRIVATE=0 to run without."
+  dbx_log "ai user cannot reach private networks (AI_BLOCK_PRIVATE=1)"
+else
+  dbx_log "WARNING: AI_BLOCK_PRIVATE=0, the ai user can reach your LAN and other containers"
+fi
+
+mkdir -p "$DBX_STATE" "$DBX_OPT/bin"
+# tools and state decide what runs as root and what is on everyone's PATH: only root may change them
+chown root:root "$DBX_STATE" "$DBX_OPT" "$DBX_OPT/bin" /etc/ssh/hostkeys
+chmod 755 "$DBX_STATE" "$DBX_OPT"
+chmod 700 /etc/ssh/hostkeys
+dbx_compose_env /etc/environment
+
+# bring back what a rebuilt image lost (apt packages the AI installed; recipes in tools.conf), without delaying sshd
+(
+  /usr/local/sbin/ai-apt restore || true
+  if [ "${DEVBOX_AUTOSETUP:-0}" = 1 ]; then /usr/local/bin/devbox-setup || true; fi
+) >>"$DBX_STATE/boot.log" 2>&1 &
+
+if [ "${DESKTOP:-0}" = 1 ]; then
+  if [ -x /usr/local/sbin/devbox-desktop ]; then /usr/local/sbin/devbox-desktop || dbx_log "desktop did not start"; else dbx_log "DESKTOP=1 but this image has no desktop (use the :desktop tag)"; fi
+fi
+
+exec /usr/sbin/sshd -D -e -f /etc/ssh/sshd_config

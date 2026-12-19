@@ -1,0 +1,96 @@
+#!/bin/bash
+# Installs the tools listed in /etc/devbox/tools.conf. Run it as root:   sudo devbox-setup [--list | --check | <recipe>...]
+#
+# tools.conf has one recipe per line:   name [key=value ...]      (# starts a comment)
+# A recipe is a script in /usr/local/lib/devbox/recipes/ (shipped) or /etc/devbox/recipes.d/ (yours, wins on a name clash).
+# Recipes are idempotent: running everything again only fills in what is missing, which is also how a rebuilt image
+# gets its apt packages back. Large things that are not apt packages go to /opt/devbox (a host directory), so they survive rebuilds.
+set -uo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
+umask 022
+
+if [ "${DEVBOX_TEST:-}" = 1 ] && [ "$(id -u)" != 0 ]; then LIBSH="${DEVBOX_LIB:?}/lib.sh"; else LIBSH=/usr/local/lib/devbox/lib.sh; fi
+# shellcheck source=/dev/null
+. "$LIBSH"
+
+if ! dbx_test_mode && [ "$(id -u)" != 0 ]; then dbx_die "run as root: sudo devbox-setup"; fi
+
+RECIPE_RE='^[a-z0-9][a-z0-9_-]{0,40}$'
+KEY_RE='^[a-z][a-z0-9_]{0,30}$'
+VAL_RE='^[A-Za-z0-9._,:/+@=-]{0,200}$'
+
+find_recipe() { # name -> path
+  local d
+  for d in "$DBX_USER_RECIPES" "$DBX_LIB/recipes"; do
+    [ -f "$d/$1.sh" ] && { printf '%s\n' "$d/$1.sh"; return 0; }
+  done
+  return 1
+}
+
+# parse tools.conf into lines "name<TAB>k=v k=v"; prints problems to stderr and returns 1 if any
+parse_conf() {
+  local line name rest tok bad=0 n=0
+  [ -r "$DBX_CONF" ] || { dbx_log "no $DBX_CONF (copy tools.example.conf to tools.conf and edit it)"; return 0; }
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    line="${line%%#*}"
+    line="${line%$'\r'}"
+    read -r name rest <<<"$line"
+    [ -n "$name" ] || continue
+    [[ "$name" =~ $RECIPE_RE ]] || { dbx_log "tools.conf:$n: bad recipe name '$name'"; bad=1; continue; }
+    find_recipe "$name" >/dev/null || { dbx_log "tools.conf:$n: no recipe called '$name' (see: devbox-setup --list)"; bad=1; continue; }
+    for tok in $rest; do
+      [[ "${tok%%=*}" =~ $KEY_RE && "$tok" == *=* && "${tok#*=}" =~ $VAL_RE ]] || { dbx_log "tools.conf:$n: bad option '$tok' (use key=value)"; bad=1; continue 2; }
+    done
+    printf '%s\t%s\n' "$name" "$rest"
+  done <"$DBX_CONF"
+  return "$bad"
+}
+
+run_recipe() { # name "k=v k=v"
+  local name="$1" opts="$2" path tok env=() rc
+  path="$(find_recipe "$name")" || { dbx_log "no recipe $name"; return 1; }
+  for tok in $opts; do env+=("R_${tok%%=*}=${tok#*=}"); done
+  dbx_log "== $name${opts:+ ($opts)}"
+  mkdir -p "$DBX_OPT/bin"
+  env "${env[@]}" DBX_STATE="$DBX_STATE" DBX_OPT="$DBX_OPT" DBX_LIB="$DBX_LIB" DEVBOX_RECIPE="$name" bash "$path"
+  rc=$?
+  if [ "$rc" = 0 ]; then dbx_log "ok: $name"; else dbx_log "FAILED: $name (exit $rc)"; fi
+  return "$rc"
+}
+
+list() {
+  local d f
+  for d in "$DBX_LIB/recipes" "$DBX_USER_RECIPES"; do
+    [ -d "$d" ] || continue
+    for f in "$d"/*.sh; do
+      [ -e "$f" ] || continue
+      printf '%-14s %s\n' "$(basename "$f" .sh)" "$(sed -n 's/^# *desc: *//p' "$f" | head -1)"
+    done
+  done | sort -u
+}
+
+case "${1:-}" in
+  --list) list; exit 0 ;;
+  --check) parse_conf >/dev/null && echo "tools.conf is fine" ; exit $? ;;
+  -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+esac
+
+mkdir -p "$DBX_STATE" "$DBX_OPT"
+conf="$(parse_conf)" || { dbx_log "fix tools.conf first"; exit 2; }
+failed=0
+if [ "$#" -gt 0 ]; then
+  for want in "$@"; do
+    [[ "$want" =~ $RECIPE_RE ]] || { dbx_log "bad recipe name: $want"; failed=1; continue; }
+    opts="$(printf '%s\n' "$conf" | awk -F'\t' -v n="$want" '$1==n {print $2; exit}')"
+    run_recipe "$want" "$opts" || failed=1
+  done
+else
+  while IFS=$'\t' read -r name opts; do
+    [ -n "$name" ] || continue
+    run_recipe "$name" "$opts" || failed=1
+  done <<<"$conf"
+fi
+dbx_compose_env "${DEVBOX_ENV_OUT:-/etc/environment}" || failed=1
+exit "$failed"

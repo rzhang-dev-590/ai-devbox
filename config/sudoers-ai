@@ -1,0 +1,3 @@
+# The ai user can run exactly one thing as root, and that program accepts exact package names only.
+Defaults:ai env_reset, !setenv
+ai ALL=(root) NOPASSWD: /usr/local/sbin/ai-apt

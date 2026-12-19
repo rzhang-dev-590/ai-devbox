@@ -1,0 +1,31 @@
+# Copy .env.example to .env, put your public keys in data/keys/, then:  docker compose up -d
+# Everything that must survive lives in ./data (plain host directories, no Docker volumes).
+services:
+  devbox:
+    image: ${DEVBOX_IMAGE:-ghcr.io/rzhang-dev-590/ai-devbox:latest}      # :desktop adds the browser desktop
+    # build: { context: ., target: base }                               # or build it yourself (target: desktop for the desktop)
+    container_name: devbox
+    hostname: devbox
+    restart: unless-stopped
+    env_file: .env
+    # NET_ADMIN is only used at start, to fence the ai user off from your LAN. sudo needs setuid, so do NOT add no-new-privileges.
+    cap_add: [NET_ADMIN]
+    shm_size: 1g                                  # Chromium and GUI programs
+    ports:
+      - "127.0.0.1:${SSH_PORT:-2222}:22"          # ssh; put 0.0.0.0 here (or use a docker network) only when you mean it
+      # - "127.0.0.1:6080:6080"                   # the :desktop image: http://127.0.0.1:6080/vnc.html
+    volumes:
+      - ./data/dev:/home/dev                      # your home
+      - ./data/ai:/home/ai                        # the model's home: its files stay apart from yours (~/work is its workspace)
+      - ./data/state:/var/lib/devbox              # what ai-apt installed, tool environment, logs
+      - ./data/opt:/opt/devbox                    # Go, Rust, .NET ...: survives image rebuilds
+      - ./data/ssh-host:/etc/ssh/hostkeys         # host keys: clients do not see a changed host after a rebuild
+      - ./data/keys:/keys:ro                      # dev.pub and ai.pub (public keys only)
+      - ./tools.conf:/etc/devbox/tools.conf:ro
+      # - ./my-recipes:/etc/devbox/recipes.d:ro   # your own recipes (see examples/recipes.d)
+      # - /mnt/nvme1tb/shared:/home/dev/shared    # shared files for you; inside your home, so the ai user cannot reach them
+    # networks: [mnemo]                           # join mnemo's network so the plugin can ssh to  devbox:22
+
+# networks:
+#   mnemo:
+#     external: true

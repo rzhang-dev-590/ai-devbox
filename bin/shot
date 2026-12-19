@@ -1,0 +1,56 @@
+#!/bin/bash
+# Turn a web page into an image (or a PDF, or its rendered HTML) with headless Chromium, so a model can read it.
+#   shot <url> [-o file] [-w 1280] [-H 900] [--wait SECONDS] [--mobile] [--pdf | --dom]
+# Prints the path of the result. Only http(s) URLs; the ai user's network rules keep it away from your LAN.
+set -euo pipefail
+
+out="" width=1280 height=900 wait=3 mode=png mobile=0 url=""
+die() { echo "shot: $*" >&2; exit 2; }
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) out="${2:?-o needs a file}"; shift 2 ;;
+    -w) width="${2:?}"; shift 2 ;;
+    -H) height="${2:?}"; shift 2 ;;
+    --wait) wait="${2:?}"; shift 2 ;;
+    --mobile) mobile=1; shift ;;
+    --pdf) mode=pdf; shift ;;
+    --dom) mode=dom; shift ;;
+    -h|--help) sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*) die "unknown option $1" ;;
+    *) [ -z "$url" ] || die "one URL at a time"; url="$1"; shift ;;
+  esac
+done
+[ -n "$url" ] || die "usage: shot <url> [-o file]"
+url_re='^https?://[^[:space:]"'"'"'`<>\\$|^{}]+$'
+[[ "$url" =~ $url_re ]] || die "only http(s) URLs without spaces or quotes are accepted"
+[[ "$width" =~ ^[0-9]{3,4}$ && "$height" =~ ^[0-9]{3,5}$ ]] || die "-w and -H are pixel counts"
+[[ "$wait" =~ ^[0-9]{1,2}$ ]] || die "--wait is a number of seconds (0-99)"
+
+if [ "${DEVBOX_TEST:-}" = 1 ] && [ "$(id -u)" != 0 ]; then chrome="${DEVBOX_CHROMIUM:?}"; else chrome=$(command -v chromium || true); fi
+[ -n "$chrome" ] || die "chromium is not installed in this image"
+
+if [ -z "$out" ]; then
+  host="${url#*://}"; host="${host%%[/?#:]*}"
+  dir="${SHOT_DIR:-$HOME/work/shots}"
+  mkdir -p "$dir"
+  ext=png; [ "$mode" = pdf ] && ext=pdf; [ "$mode" = dom ] && ext=html
+  out="$dir/${host//[^A-Za-z0-9.-]/_}-$(date +%Y%m%d-%H%M%S).$ext"
+fi
+mkdir -p "$(dirname "$out")"
+
+profile="$(mktemp -d)"
+trap 'rm -rf "$profile"' EXIT
+args=(--headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --hide-scrollbars --no-first-run
+      --user-data-dir="$profile" --virtual-time-budget=$((wait * 1000)) --lang=zh-CN)
+if [ "$mobile" = 1 ]; then
+  width=390; height=844
+  args+=(--user-agent="Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1")
+fi
+args+=(--window-size="$width,$height")
+case "$mode" in
+  png) timeout 90 "$chrome" "${args[@]}" --screenshot="$out" "$url" >/dev/null 2>&1 || true ;;
+  pdf) timeout 90 "$chrome" "${args[@]}" --no-pdf-header-footer --print-to-pdf="$out" "$url" >/dev/null 2>&1 || true ;;
+  dom) timeout 90 "$chrome" "${args[@]}" --dump-dom "$url" >"$out" 2>/dev/null || true ;;
+esac
+[ -s "$out" ] || die "nothing was produced (page unreachable, blocked, or too slow?)"
+echo "$out"

@@ -1,0 +1,29 @@
+# Key-only ssh for two accounts: `dev` (you) and `ai` (the model, through the mnemo plugin's dev_exec).
+Port 22
+HostKey /etc/ssh/hostkeys/ssh_host_ed25519_key
+HostKey /etc/ssh/hostkeys/ssh_host_rsa_key
+# root-owned copies of the keys; written at every start from data/keys (see devbox-entrypoint)
+AuthorizedKeysFile /etc/ssh/authorized/%u
+StrictModes yes
+AllowUsers dev ai
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+# PAM reads /etc/environment, which is how non-interactive `ssh host command` gets the PATH of the installed tools
+UsePAM yes
+PrintMotd no
+X11Forwarding no
+AllowAgentForwarding no
+ClientAliveInterval 30
+ClientAliveCountMax 4
+Subsystem sftp internal-sftp
+
+Match User ai
+    AllowTcpForwarding no
+    AllowStreamLocalForwarding no
+    GatewayPorts no
+    PermitTunnel no
+    PermitUserEnvironment no
+Match User dev
+    AllowTcpForwarding yes

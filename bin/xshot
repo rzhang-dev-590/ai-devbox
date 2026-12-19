@@ -1,0 +1,44 @@
+#!/bin/bash
+# Run a GUI program on an invisible screen and take a picture of it, so a model can see a window without a desktop.
+#   xshot [-s 1280x800] [-t SECONDS] [-o file] [--] command [args...]
+# Example: xshot -t 5 -- wine app.exe       Needs the `gui` recipe (xvfb, imagemagick).
+set -euo pipefail
+size=1280x800 delay=4 out=""
+die() { echo "xshot: $*" >&2; exit 2; }
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -s) size="${2:?}"; shift 2 ;;
+    -t) delay="${2:?}"; shift 2 ;;
+    -o) out="${2:?}"; shift 2 ;;
+    --) shift; break ;;
+    -h|--help) sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*) die "unknown option $1" ;;
+    *) break ;;
+  esac
+done
+[ "$#" -ge 1 ] || die "give a command to run"
+[[ "$size" =~ ^[0-9]{3,4}x[0-9]{3,4}$ ]] || die "-s is WIDTHxHEIGHT"
+[[ "$delay" =~ ^[0-9]{1,3}$ ]] || die "-t is a number of seconds"
+{ command -v Xvfb >/dev/null && command -v import >/dev/null; } || die "Xvfb or ImageMagick missing: add 'gui' to tools.conf and run: sudo devbox-setup gui"
+
+if [ -z "$out" ]; then
+  dir="${SHOT_DIR:-$HOME/work/shots}"; mkdir -p "$dir"
+  out="$dir/window-$(date +%Y%m%d-%H%M%S).png"
+fi
+d=""
+for n in $(seq 90 130); do
+  [ -e "/tmp/.X11-unix/X$n" ] || [ -e "/tmp/.X$n-lock" ] || { d=":$n"; break; }
+done
+[ -n "$d" ] || die "no free display"
+Xvfb "$d" -screen 0 "${size}x24" -nolisten tcp >/dev/null 2>&1 &
+xpid=$!
+app=""
+cleanup() { [ -z "$app" ] || kill "$app" 2>/dev/null || true; kill "$xpid" 2>/dev/null || true; wait 2>/dev/null || true; }
+trap cleanup EXIT
+for _ in $(seq 1 50); do [ -e "/tmp/.X11-unix/X${d#:}" ] && break; sleep 0.1; done
+DISPLAY="$d" "$@" >/dev/null 2>&1 &
+app=$!
+sleep "$delay"
+kill -0 "$app" 2>/dev/null || echo "xshot: the program already exited; the picture may be empty" >&2
+DISPLAY="$d" import -window root "$out"
+echo "$out"

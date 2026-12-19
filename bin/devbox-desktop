@@ -1,0 +1,23 @@
+#!/bin/bash
+# Desktop layer (only in the :desktop image): XFCE on a VNC display, served to the browser by noVNC on port 6080.
+# Needs VNC_PASSWORD. Runs as the dev user. GUI programs started by `dev` (wine, texstudio, an IDE) show up here.
+set -euo pipefail
+[ -n "${VNC_PASSWORD:-}" ] || { echo "[devbox] DESKTOP=1 needs VNC_PASSWORD" >&2; exit 1; }
+[ "${#VNC_PASSWORD}" -ge 8 ] || { echo "[devbox] VNC_PASSWORD must be at least 8 characters" >&2; exit 1; }
+geometry="${DESKTOP_GEOMETRY:-1600x900}"
+[[ "$geometry" =~ ^[0-9]{3,4}x[0-9]{3,4}$ ]] || geometry=1600x900
+home=/home/dev
+install -d -o dev -g dev -m 700 "$home/.vnc"
+printf '%s' "$VNC_PASSWORD" | vncpasswd -f >"$home/.vnc/passwd"
+chown dev:dev "$home/.vnc/passwd"; chmod 600 "$home/.vnc/passwd"
+cat >"$home/.vnc/xstartup" <<'XS'
+#!/bin/sh
+unset SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS
+export XDG_SESSION_TYPE=x11
+exec dbus-launch --exit-with-session startxfce4
+XS
+chown dev:dev "$home/.vnc/xstartup"; chmod 755 "$home/.vnc/xstartup"
+rm -f /tmp/.X1-lock /tmp/.X11-unix/X1
+runuser -u dev -- vncserver :1 -geometry "$geometry" -depth 24 -localhost yes -SecurityTypes VncAuth >/var/lib/devbox/desktop.log 2>&1
+runuser -u dev -- nohup websockify --web /usr/share/novnc 6080 localhost:5901 >/var/lib/devbox/novnc.log 2>&1 &
+echo "[devbox] desktop on :6080 (noVNC), display :1" >&2
