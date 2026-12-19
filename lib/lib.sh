@@ -109,12 +109,12 @@ dbx_ip_family() {
 }
 
 dbx_fw_cmds() { # family(4|6) uid  -> prints one command per line
-  local fam="$1" uid="$2" bin cidr ns blocks f
+  local fam="$1" uid="$2" bin cidr ns blocks f allow="${AI_ALLOW_CIDRS:-}"
   bin=iptables; blocks="$DBX_BLOCK4"
   [ "$fam" = 6 ] && { bin=ip6tables; blocks="$DBX_BLOCK6"; }
   echo "$bin -N DEVBOX_AI"
   echo "$bin -F DEVBOX_AI"
-  echo "$bin -C OUTPUT -m owner --uid-owner $uid -j DEVBOX_AI || $bin -A OUTPUT -m owner --uid-owner $uid -j DEVBOX_AI"
+  echo "$bin -C OUTPUT -m owner --uid-owner $uid -j DEVBOX_AI 2>/dev/null || $bin -A OUTPUT -m owner --uid-owner $uid -j DEVBOX_AI"
   echo "$bin -A DEVBOX_AI -o lo -j RETURN"
   echo "$bin -A DEVBOX_AI -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN"
   if [ "${AI_ALLOW_DNS:-1}" = 1 ] && [ -r /etc/resolv.conf ]; then
@@ -125,7 +125,7 @@ dbx_fw_cmds() { # family(4|6) uid  -> prints one command per line
       echo "$bin -A DEVBOX_AI -d $ns -p tcp --dport 53 -j RETURN"
     done < <(grep -E '^nameserver[[:space:]]' /etc/resolv.conf)
   fi
-  for cidr in ${AI_ALLOW_CIDRS//,/ }; do
+  for cidr in ${allow//,/ }; do
     f="$(dbx_ip_family "$cidr" || true)"
     [ -n "$f" ] || { echo "# AI_ALLOW_CIDRS entry ignored (not an address or network): $cidr"; continue; }
     [ "$f" = "$fam" ] || continue
@@ -135,8 +135,11 @@ dbx_fw_cmds() { # family(4|6) uid  -> prints one command per line
 }
 
 dbx_fw_apply() { # uid ; fails closed for IPv4, best effort for IPv6
-  local uid="$1" fam cmd
+  local uid="$1" fam cmd cmds
   for fam in 4 6; do
+    # the rule list is built first: a failure while building it must not leave a half-applied firewall that looks fine
+    cmds="$(dbx_fw_cmds "$fam" "$uid")" || { dbx_log "could not build the firewall rules for IPv$fam"; return 1; }
+    grep -q -- '-j REJECT' <<<"$cmds" || { dbx_log "firewall rule list for IPv$fam has no REJECT rules"; return 1; }
     while IFS= read -r cmd; do
       case "$cmd" in '#'*) dbx_log "${cmd#\# }"; continue ;; esac
       if [ "${DEVBOX_FIREWALL_DRYRUN:-}" = 1 ]; then echo "$cmd"; continue; fi
@@ -145,7 +148,7 @@ dbx_fw_apply() { # uid ; fails closed for IPv4, best effort for IPv6
         [ "$fam" = 6 ] && { dbx_log "ip6tables unavailable; IPv6 is not filtered for the ai user"; break; }
         return 1
       fi
-    done < <(dbx_fw_cmds "$fam" "$uid")
+    done <<<"$cmds"
   done
 }
 

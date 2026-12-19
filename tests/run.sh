@@ -150,7 +150,21 @@ grep -q -- 'ip6tables -A DEVBOX_AI -d 2001:db8::/32 -j RETURN' "$T/fw" && ok || 
 grep -q -- 'iptables -A DEVBOX_AI -d 2001:db8' "$T/fw" && bad "IPv6 allow entry must not reach iptables" || ok
 grep -q 'entry ignored' "$T/fw" && ! grep -q -- '-d bad\|-d cidr' "$T/fw" && ok || bad "malformed allow entry is ignored"
 grep -q -- '--uid-owner 2000' "$T/fw" && ok || bad "rules are for the ai uid"
-unset DEVBOX_FIREWALL_DRYRUN AI_ALLOW_CIDRS AI_ALLOW_DNS
+unset AI_ALLOW_CIDRS
+# the default case (no AI_ALLOW_CIDRS at all) under the strict options the entrypoint uses must still produce the REJECT rules
+bash -c 'set -euo pipefail; . "$1"; DEVBOX_FIREWALL_DRYRUN=1 dbx_fw_apply 2000' _ "$T/lib/lib.sh" >"$T/fw2" 2>&1 \
+  && grep -q -- '-d 192.168.0.0/16 -j REJECT' "$T/fw2" && grep -q -- 'ip6tables -A DEVBOX_AI -d fc00::/7 -j REJECT' "$T/fw2" && ok || { bad "firewall without AI_ALLOW_CIDRS"; sed 's/^/    /' "$T/fw2" >&2; }
+unset DEVBOX_FIREWALL_DRYRUN AI_ALLOW_DNS
+
+# ------------------------------------------------------------------------------------------------ sshd_config
+# Only these keywords may appear inside a Match block (a stray one makes sshd refuse to start).
+awk '/^Match /{m=1;next} m&&NF&&$1!~/^#/{print $1}' "$ROOT/config/sshd_config" | sort -u >"$T/matchkw"
+bad_kw="$(grep -v -x -E 'AllowTcpForwarding|AllowStreamLocalForwarding|GatewayPorts|PermitTunnel|X11Forwarding|AllowAgentForwarding|ForceCommand|ChrootDirectory|PermitOpen|AuthorizedKeysFile|PasswordAuthentication|PubkeyAuthentication|MaxSessions' "$T/matchkw" || true)"
+[ -z "$bad_kw" ] && ok || bad "keywords not allowed in a Match block: $bad_kw"
+if command -v sshd >/dev/null; then
+  mkdir -p "$T/ssh"; ssh-keygen -q -t ed25519 -N '' -f "$T/ssh/k" && sed "s#/etc/ssh/hostkeys/ssh_host_ed25519_key#$T/ssh/k#;/ssh_host_rsa_key/d;s#^UsePAM yes#UsePAM no#" "$ROOT/config/sshd_config" >"$T/ssh/sshd_config"
+  expect "sshd accepts config/sshd_config" env PATH="$PATH:/usr/sbin" sshd -t -f "$T/ssh/sshd_config"
+fi
 
 # ------------------------------------------------------------------------------------------------ shot / xshot
 cat >"$T/bin/chromium" <<'S'

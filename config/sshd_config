@@ -13,6 +13,7 @@ PubkeyAuthentication yes
 # PAM reads /etc/environment, which is how non-interactive `ssh host command` gets the PATH of the installed tools
 UsePAM yes
 PrintMotd no
+PermitUserEnvironment no
 X11Forwarding no
 AllowAgentForwarding no
 ClientAliveInterval 30
@@ -24,6 +25,5 @@ Match User ai
     AllowStreamLocalForwarding no
     GatewayPorts no
     PermitTunnel no
-    PermitUserEnvironment no
 Match User dev
     AllowTcpForwarding yes
