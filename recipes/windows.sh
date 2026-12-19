@@ -30,5 +30,5 @@ if [ "$v" != none ]; then
   dbx_env_set windows DOTNET_ROOT "$DBX_OPT/dotnet"
   dbx_env_set windows DOTNET_CLI_TELEMETRY_OPTOUT 1
   dbx_env_set windows DOTNET_SYSTEM_GLOBALIZATION_INVARIANT 1
-  dbx_env_set windows EnableWindowsTargeting true      # lets `dotnet build` produce WinForms/WPF apps on Linux
+  dbx_env_set windows ENABLEWINDOWSTARGETING true      # lets `dotnet build` produce WinForms/WPF apps on Linux (MSBuild reads env vars as case-insensitive properties; the env file only takes UPPER_CASE keys)
 fi

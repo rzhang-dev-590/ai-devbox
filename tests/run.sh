@@ -200,6 +200,9 @@ done
 refuse "shot rejects two URLs" bash "$SHOT" https://a.example https://b.example
 refuse "shot rejects odd sizes" bash "$SHOT" https://a.example -w 12
 refuse "shot rejects unknown options" bash "$SHOT" --no-sandbox https://a.example
+# every key a recipe writes with dbx_env_set must survive dbx_compose_env, which silently skips anything but UPPER_CASE
+badkeys="$(grep -hoE 'dbx_env_set +[A-Za-z0-9_-]+ +[A-Za-z0-9_]+' "$ROOT"/recipes/*.sh "$ROOT"/examples/recipes.d/*.sh | awk '$3 !~ /^[A-Z_][A-Z0-9_]*$/ {print $3}')"
+[ -z "$badkeys" ] && ok || bad "recipes use env keys that would be skipped: $badkeys"
 XSHOT="$ROOT/bin/xshot"
 refuse "xshot needs a command" bash "$XSHOT"
 refuse "xshot rejects a bad size" bash "$XSHOT" -s 12x -- true
