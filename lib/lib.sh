@@ -158,6 +158,25 @@ dbx_arch() { # -> amd64 | arm64
   case "$(uname -m)" in x86_64) echo amd64 ;; aarch64|arm64) echo arm64 ;; *) dbx_die "unsupported CPU $(uname -m)" ;; esac
 }
 
+# Debian keeps some tools (winetricks, ...) in "contrib" or "non-free"; the base image only has "main". Idempotent.
+# DEVBOX_APT_SOURCES overrides the files to edit (tests).
+dbx_apt_component() { # contrib | non-free | non-free-firmware
+  local comp="$1" f changed=0
+  [[ "$comp" =~ ^(contrib|non-free|non-free-firmware)$ ]] || dbx_die "unknown apt component: $comp"
+  for f in ${DEVBOX_APT_SOURCES:-/etc/apt/sources.list.d/debian.sources /etc/apt/sources.list}; do
+    [ -f "$f" ] || continue
+    if grep -q '^Components:' "$f"; then            # deb822
+      grep -E '^Components:.*[[:space:]]'"$comp"'([[:space:]]|$)' "$f" >/dev/null && continue
+      sed -i -E '/^Components:/ s/$/ '"$comp"'/' "$f"; changed=1
+    elif grep -qE '^deb .* main' "$f"; then           # one-line format
+      grep -E '^deb .*[[:space:]]'"$comp"'([[:space:]]|$)' "$f" >/dev/null && continue
+      sed -i -E '/^deb .* main/ s/ main( |$)/ main '"$comp"'\1/' "$f"; changed=1
+    fi
+  done
+  [ "$changed" = 0 ] || { dbx_log "apt: enabled $comp"; rm -f /tmp/.devbox-apt-updated; }
+  return 0
+}
+
 dbx_apt_update_once() {
   [ -e /tmp/.devbox-apt-updated ] || { "$DBX_APT_GET" update -qq && : >/tmp/.devbox-apt-updated; }
 }

@@ -129,6 +129,19 @@ for want in java go rust python c tex texstudio windows gui; do
   grep -Eq "^$want( |$)" "$ROOT/tools.example.conf" && ok || bad "tools.example.conf includes $want"
 done
 
+# ------------------------------------------------------------------------------------------------ apt components
+# shellcheck source=/dev/null
+. "$T/lib/lib.sh"
+printf 'Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie\nComponents: main\n' >"$T/debian.sources"
+printf 'deb http://deb.debian.org/debian trixie main\n' >"$T/sources.list"
+DEVBOX_APT_SOURCES="$T/debian.sources $T/sources.list" dbx_apt_component contrib 2>/dev/null
+grep -qx 'Components: main contrib' "$T/debian.sources" && ok || bad "deb822 gets contrib"
+grep -qx 'deb http://deb.debian.org/debian trixie main contrib' "$T/sources.list" && ok || bad "one-line sources get contrib"
+DEVBOX_APT_SOURCES="$T/debian.sources $T/sources.list" dbx_apt_component contrib 2>/dev/null
+grep -qx 'Components: main contrib' "$T/debian.sources" && ok || bad "contrib is added only once"
+refuse "unknown component" bash -c '. "$1"; dbx_apt_component bogus' _ "$T/lib/lib.sh"
+grep -q 'dbx_apt_component contrib' "$ROOT/recipes/windows.sh" && ok || bad "windows recipe enables contrib (winetricks)"
+
 # ------------------------------------------------------------------------------------------------ keys and firewall
 # shellcheck source=/dev/null
 . "$T/lib/lib.sh"

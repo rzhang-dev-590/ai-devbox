@@ -3,6 +3,7 @@ set -euo pipefail
 # shellcheck source=/dev/null
 . "${DBX_LIB:-/usr/local/lib/devbox}/lib.sh"
 # desc: Windows development: mingw-w64 (64/32-bit), NSIS, Wine (+32-bit), winetricks, .NET SDK with Windows targeting.  dotnet=8.0|none  wine32=1|0
+dbx_apt_component contrib      # winetricks lives in contrib
 if [ "$(dbx_arch)" = amd64 ] && [ "$(dbx_opt wine32 1)" = 1 ]; then
   case " $(dpkg --print-foreign-architectures | tr '\n' ' ') " in
     *" i386 "*) ;;
